@@ -620,9 +620,40 @@ async function hasWorkerNameBinding(token, accountId, scriptName) {
 }
 
 async function getAccountSubdomain(token, accountId) {
-	const subRes = await fetch(`${CF_API}/accounts/${accountId}/workers/subdomain`, { headers: cfHeaders(token, false) });
-	const subData = await subRes.json();
-	return subData.success ? subData.result.subdomain : null;
+	try {
+		const subRes = await fetch(`${CF_API}/accounts/${accountId}/workers/subdomain`, { headers: cfHeaders(token, false) });
+		const subData = await subRes.json();
+		if (subData.success && subData.result && subData.result.subdomain) return subData.result.subdomain;
+		console.error('getAccountSubdomain failed:', subRes.status, JSON.stringify(subData.errors));
+		return null;
+	} catch (e) {
+		console.error('getAccountSubdomain error:', e);
+		return null;
+	}
+}
+
+// Accounts that never opened Workers & Pages in the dashboard have NO workers.dev
+// subdomain registered, so GET /workers/subdomain fails. Register one via the API.
+async function ensureAccountSubdomain(token, accountId) {
+	const existing = await getAccountSubdomain(token, accountId);
+	if (existing) return existing;
+
+	for (let i = 0; i < 5; i++) {
+		const name = 'zeus-' + Math.random().toString(36).slice(2, 8);
+		try {
+			const res = await fetch(`${CF_API}/accounts/${accountId}/workers/subdomain`, {
+				method: 'PUT',
+				headers: cfHeaders(token),
+				body: JSON.stringify({ subdomain: name }),
+			});
+			const data = await res.json();
+			if (data.success && data.result && data.result.subdomain) return data.result.subdomain;
+			console.error('create account subdomain failed:', res.status, JSON.stringify(data.errors));
+		} catch (e) {
+			console.error('create account subdomain error:', e);
+		}
+	}
+	return null;
 }
 
 async function getWorkerCreatedAt(token, accountId, scriptName) {
@@ -816,17 +847,21 @@ async function deployPanel(token, accountId) {
 	const uploadData = await uploadRes.json();
 	if (!uploadData.success) throw new Error('آپلود پنل ناموفق بود: ' + JSON.stringify(uploadData.errors));
 
-	// 3. Enable workers.dev subdomain for this script
-	await fetch(`${CF_API}/accounts/${accountId}/workers/scripts/${workerName}/subdomain`, {
-		method: 'POST',
-		headers: cfHeaders(token),
-		body: JSON.stringify({ enabled: true }),
-	});
+	// 3. Make sure the account has a workers.dev subdomain (create it if missing)
+	const subdomain = await ensureAccountSubdomain(token, accountId);
 
-	// 4. Get account's workers.dev subdomain prefix
-	const subRes = await fetch(`${CF_API}/accounts/${accountId}/workers/subdomain`, { headers: cfHeaders(token, false) });
-	const subData = await subRes.json();
-	const subdomain = subData.success ? subData.result.subdomain : null;
+	// 4. Enable workers.dev route for this script
+	try {
+		const enRes = await fetch(`${CF_API}/accounts/${accountId}/workers/scripts/${workerName}/subdomain`, {
+			method: 'POST',
+			headers: cfHeaders(token),
+			body: JSON.stringify({ enabled: true }),
+		});
+		const enData = await enRes.json();
+		if (!enData.success) console.error('enable script subdomain failed:', JSON.stringify(enData.errors));
+	} catch (e) {
+		console.error('enable script subdomain error:', e);
+	}
 
 	const panelUrl = subdomain
 		? `https://${workerName}.${subdomain}.workers.dev/panel`
